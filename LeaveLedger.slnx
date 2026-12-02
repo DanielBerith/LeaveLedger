@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LeaveLedger.Api/LeaveLedger.Api.csproj" />
+    <Project Path="src/LeaveLedger.Application/LeaveLedger.Application.csproj" />
+    <Project Path="src/LeaveLedger.Domain/LeaveLedger.Domain.csproj" />
+    <Project Path="src/LeaveLedger.Infrastructure/LeaveLedger.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LeaveLedger.IntegrationTests/LeaveLedger.IntegrationTests.csproj" />
+    <Project Path="tests/LeaveLedger.UnitTests/LeaveLedger.UnitTests.csproj" />
+  </Folder>
+</Solution>
