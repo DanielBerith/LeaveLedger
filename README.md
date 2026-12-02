@@ -6,8 +6,9 @@ days expire if they are not used in time. Leave requests count working days only
 calendar, and are refused when they exceed the balance or overlap another request. Every change to
 a balance is a ledger entry, so each employee has a balance and a ledger per leave type.
 
-Backend only: a .NET 10 minimal API with EF Core and SQLite, split into Domain, Application,
-Infrastructure and Api projects, with xUnit unit and integration tests.
+Backend only: a TypeScript HTTP API on Node.js with Fastify, Drizzle ORM and SQLite
+(better-sqlite3), split into domain, application, infrastructure and api layers, with Vitest
+unit and integration tests.
 
 ## What is built
 
@@ -40,7 +41,7 @@ Infrastructure and Api projects, with xUnit unit and integration tests.
     that month's run.
   - **Order of use**: leave taken between 1 January and the expiry date uses the carried-over days
     first.
-- **The accrual job**: a background service checks every hour (configurable). It runs each ended
+- **The accrual job**: a background job checks every hour (configurable). It runs each ended
   month since the last run, up to the previous month and at most 12 months at a time. Its runs are
   recorded with the trigger `Scheduled` and the actor `system`. Runs can also be started by hand
   through the API.
@@ -82,21 +83,23 @@ Infrastructure and Api projects, with xUnit unit and integration tests.
     - Entries are listed in date order with a running balance, plus the opening and closing
       balance of each account for the range.
     - Filters: leave type, kind, date range.
-- **Audit trail**: every insert, update and delete of every entity is written to an audit table in
-  the same transaction. Each entry records the changed values, the actor (from the `X-Actor`
-  header) and the time. Status changes are summarised as "Status changed from X to Y".
-- **Domain events**: they are dispatched after the transaction commits to any registered
-  `IDomainEventHandler<TEvent>`.
+- **Audit trail**: every insert, update and delete of every record is written to an audit table
+  in the same transaction, with the changed values, the actor (from the `X-Actor` header) and
+  the time. Status changes are summarised as "Status changed from X to Y".
+- **Domain events**: they are published after the transaction commits to any handler registered
+  on the event dispatcher.
   - `LeaveRequestSubmitted` and `LeaveRequestApproved` are raised by the request.
   - `LeaveBalanceLow` is raised when a balance crosses below the leave type's threshold, whether
     through approved leave, a year-end forfeit or an expiry.
 
   No handlers are registered yet; they are the hook for the features below.
-- **Lists**: every list endpoint supports filters plus `page` and `pageSize` (max 100). Results
-  include `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage` and
+- **Lists**: every list endpoint supports filters plus `page` and `pageSize` (max 100) and
+  returns `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage` and
   `hasNextPage`.
-- **Optimistic concurrency**: every aggregate has a version number. When two requests change the
-  same leave account at once, the second gets `409 Conflict` instead of spending the same days.
+- **Concurrency**: every write runs in one SQLite transaction that takes the write lock before
+  it reads, and every record has a version number that is checked on update. Two requests for
+  the same leave account are handled one after the other, so the second sees the days the first
+  holds and the same days are never spent twice.
 - **Seed data** covering each case above. It is built relative to today's date.
   - **Employees**:
     - E001 is long-serving.
@@ -110,8 +113,9 @@ Infrastructure and Api projects, with xUnit unit and integration tests.
     - `STUDY` carries over nothing.
     - `LEGACY` is inactive.
   - **Holidays** cover each year, plus a mid-week "Company Day" next month.
-  - **Accrual runs** go from January of the year before last March up to last month. They include
-    two year ends with forfeited days and one expiry of carried-over days.
+  - **Accrual runs** go from January of the year before the latest March that has ended, up to
+    last month. They include at least one year end with forfeited days and one expiry of
+    carried-over days.
   - **Requests** cover every status:
     - leave already taken
     - approved leave spanning the Company Day
@@ -137,51 +141,55 @@ entries and decisions.
 
 ## Requirements
 
-- .NET 10 SDK (10.0.100 or later)
+- Node.js 22 or later, with npm
 
 ## Build, run and test
 
 From the repository root:
 
 ```bash
-dotnet build
-dotnet test
-dotnet run --project src/LeaveLedger.Api --launch-profile http
+npm install
+npm run build
+npm test
+npm start
 ```
 
-The API listens on `http://localhost:5081`. The OpenAPI document is at
-`http://localhost:5081/openapi/v1.json`.
+`npm test` runs the unit and integration tests; `npm run test:unit` and
+`npm run test:integration` run one group, and `npm run typecheck` checks the types of the
+source and the tests. `npm run dev` starts the API from the TypeScript sources without a build.
 
-On start-up the API:
+The API listens on `http://localhost:5081`. On start-up it:
 
-1. Applies the EF Core migrations to a SQLite file named `leaveledger.db`. With `dotnet run`, the
-   file is created in `src/LeaveLedger.Api`.
+1. Applies the migrations in `drizzle/` to a SQLite file named `leaveledger.db` in the current
+   folder.
 2. Loads the seed data if the database is empty.
 3. Starts the accrual job.
 
 Delete the file to start over.
 
-Settings in `src/LeaveLedger.Api/appsettings.json`:
+Settings are read from environment variables:
 
-| Setting | Default | Meaning |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `ConnectionStrings:LeaveLedger` | `Data Source=leaveledger.db` | SQLite database file |
-| `Database:ApplyMigrations` | `true` | Apply migrations on start-up |
-| `Database:SeedSampleData` | `true` | Load sample data into an empty database |
-| `AccrualJob:Enabled` | `true` | Run the monthly accrual job in the background |
-| `AccrualJob:CheckInterval` | `01:00:00` | How often the job looks for ended months |
+| `PORT` | `5081` | Port to listen on |
+| `HOST` | `127.0.0.1` | Address to listen on |
+| `DATABASE_PATH` | `leaveledger.db` | SQLite database file |
+| `SEED_SAMPLE_DATA` | `true` | Load sample data into an empty database |
+| `ACCRUAL_JOB_ENABLED` | `true` | Run the monthly accrual job in the background |
+| `ACCRUAL_JOB_INTERVAL_MINUTES` | `60` | How often the job looks for ended months (1 to 1440) |
+| `LOG_LEVEL` | `info` | Log level (`fatal`, `error`, `warn`, `info`, `debug`) |
 
-To add a migration after changing the model:
+To add a migration after changing `src/infrastructure/persistence/schema.ts`:
 
 ```bash
-dotnet tool restore
-dotnet ef migrations add <Name> -p src/LeaveLedger.Infrastructure -s src/LeaveLedger.Api -o Persistence/Migrations
+npm run db:generate
 ```
 
 ## Example requests
 
 The ids below are those of the seed data: employee 1 is E001, 2 is E002; leave type 1 is
-`ANNUAL`, 2 is `SICK`.
+`ANNUAL`, 2 is `SICK`; request 4 is the submitted one and 6 is approved leave that has not
+started. The submit example creates request 8.
 
 ```bash
 # Balances of an employee, and the ledger of one leave type
@@ -248,25 +256,23 @@ curl "http://localhost:5081/api/audit?entityType=LeaveRequest&entityId=4"
 | GET | `/api/accruals/runs/{id}` | Get one run |
 | GET | `/api/audit` | Audit entries (`entityType`, `entityId`, `action`, `actor`, `from`, `to`, paging) |
 
-Errors use problem details:
-
-- `400`: invalid input, with field errors.
-- `404`: unknown records.
-- `409`: invalid status changes, duplicates and stale updates.
-- `422`: broken business rules, with a `code`. A refused leave request also carries a `problems`
-  list.
+Errors use problem details (`application/problem+json`): `400` for invalid input (with field
+errors), `404` for unknown records and routes, `409` for invalid status changes, duplicates and
+stale updates, and `422` for broken business rules (with a `code`, and a `problems` list for a
+refused leave request).
 
 ## Project layout
 
 ```
 src/
-  LeaveLedger.Domain          Entities, accrual rules, working-day calendar, request checks, month-end processing, ledger statements
-  LeaveLedger.Application     Use cases, validation, paging, DTOs
-  LeaveLedger.Infrastructure  EF Core context, audit trail, event dispatch, accrual job, migrations, seed data
-  LeaveLedger.Api             Minimal API endpoints and error mapping
-tests/
-  LeaveLedger.UnitTests         Domain and validation rules, no database
-  LeaveLedger.IntegrationTests  The HTTP API and the accrual job against a real SQLite database
+  domain/          Entities, accrual rules, working-day calendar, request checks, month-end processing, ledger statements
+  application/     Use cases, request validation, paging, DTOs, repository ports
+  infrastructure/  Drizzle schema and repositories, change tracking with audit, events, accrual job, seed data
+  api/             Fastify routes, error mapping, settings, server start-up
+drizzle/           Generated SQL migrations
+test/
+  unit/            Domain and validation rules, no database
+  integration/     The HTTP API and the accrual job against an in-memory SQLite database
 ```
 
 The calculation and rule logic lives in plain classes without database access:
@@ -279,8 +285,8 @@ The calculation and rule logic lives in plain classes without database access:
 - `LedgerStatement`
 - the status transition table
 
-Endpoints only bind the request and call an application service. Times come from `TimeProvider`,
-so tests use a fake clock.
+Routes only read the request and call an application service. Times come from a `Clock`, so
+tests use a manual clock.
 
 ## License
 
